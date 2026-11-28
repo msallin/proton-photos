@@ -536,7 +536,8 @@ class PhotoDownloadService @Inject constructor(
         // so we can't use it as a list index — iterate with withIndex() and look up by
         // position instead.
         val sidecar = readBlockHashSidecar(cacheDir, photo.linkId, expectedCount = blocks.size)
-        val resumedBytes = ConcurrentHashMap<Int, ByteArray>()
+        // Indices only: a resumed block's bytes are read to check them, then left on disk until the concat.
+        val resumedIndices = HashSet<Int>()
         val resumedBlockEncryptedHashes = ConcurrentHashMap<Int, ByteArray>()
         var resumedSize = 0L
         var sidecarMismatches = 0
@@ -556,13 +557,13 @@ class PhotoDownloadService @Inject constructor(
                 }
                 resumedBlockEncryptedHashes[block.index] = expected.encrypted
             }
-            resumedBytes[block.index] = bytes
+            resumedIndices += block.index
             resumedSize += bytes.size.toLong()
         }
         if (sidecarMismatches > 0) {
             Log.w(TAG, "downloadFullResPhoto: ${photo.linkId} — $sidecarMismatches resumed block(s) failed sidecar check; will re-fetch")
         }
-        if (resumedBytes.isNotEmpty()) {
+        if (resumedIndices.isNotEmpty()) {
             doneBytes.set(resumedSize)
             // Emit immediately so the UI reflects the resume state before the parallel
             // fetch even spins up — otherwise the user sees 0 % flash to e.g. 60 %
@@ -572,7 +573,7 @@ class PhotoDownloadService @Inject constructor(
                 onProgress(resumedSize, denom)
                 lastEmitMs.set(System.currentTimeMillis())
             }
-            Log.d(TAG, "downloadFullResPhoto: resuming ${photo.linkId} — ${resumedBytes.size}/${blocks.size} blocks already on disk (${resumedSize} bytes)")
+            Log.d(TAG, "downloadFullResPhoto: resuming ${photo.linkId} — ${resumedIndices.size}/${blocks.size} blocks already on disk (${resumedSize} bytes)")
         } else {
             // Initial 0% so the UI can show "Downloading 0%" instead of a blank spinner.
             if (onProgress != null) onProgress(0L, totalBytes)
@@ -587,7 +588,7 @@ class PhotoDownloadService @Inject constructor(
         // hashes for bit-rot detection on a future resumed download.
         val blockSemaphore = Semaphore(BLOCK_PARALLELISM)
         val freshHashes = ConcurrentHashMap<Int, BlockHashes>()
-        val toDownload = blocks.filter { it.index !in resumedBytes.keys }
+        val toDownload = blocks.filter { it.index !in resumedIndices }
         coroutineScope {
             toDownload.map { block ->
                 async {
@@ -634,10 +635,10 @@ class PhotoDownloadService @Inject constructor(
         val signerEmail = revisionResp.revision.signatureAddress
         var manifestVerified = false
         if (manifestSig != null) {
-            val canVerify = resumedBytes.isEmpty() ||
-                resumedBlockEncryptedHashes.size == resumedBytes.size
+            val canVerify = resumedIndices.isEmpty() ||
+                resumedBlockEncryptedHashes.size == resumedIndices.size
             if (!canVerify) {
-                Log.w(TAG, "VERIFY_SKIP manifest linkId=${photo.linkId} signer=$signerEmail (resumed ${resumedBytes.size}/${blocks.size} blocks, sidecar missing/partial — encrypted hashes unavailable)")
+                Log.w(TAG, "VERIFY_SKIP manifest linkId=${photo.linkId} signer=$signerEmail (resumed ${resumedIndices.size}/${blocks.size} blocks, sidecar missing/partial — encrypted hashes unavailable)")
             } else if (
                 // Our keys only answer for what our own addresses signed. A photo in an album another
                 // user shared carries THEIR signature, and this is the same method that downloads it,
