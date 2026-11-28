@@ -1859,8 +1859,32 @@ class AppDatabaseMigrationTest {
     }
 
     @Test
-    fun migrations_registerEveryStepUpToV60() {
-        for (from in 48..59) {
+    fun migrate_v60_to_v61_indexesSyncStateByCloudFileId_keepsRows() {
+        db.execSQL(
+            "CREATE TABLE sync_state (localUri TEXT NOT NULL PRIMARY KEY, userId TEXT NOT NULL, cloudFileId TEXT, " +
+                "status TEXT NOT NULL)"
+        )
+        db.execSQL("INSERT INTO sync_state (localUri, userId, cloudFileId, status) VALUES ('uri-synced', 'u1', 'cloud-1', 'SYNCED')")
+
+        Migrations.MIGRATION_60_61.migrate(db)
+
+        db.query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'index_sync_state_cloudFileId'"
+        ).use { cur ->
+            assertTrue(cur.moveToFirst())
+            assertEquals(1, cur.getInt(0))
+        }
+        db.query("SELECT localUri FROM sync_state WHERE cloudFileId = 'cloud-1'").use { cur ->
+            assertTrue(cur.moveToFirst())
+            assertEquals("uri-synced", cur.getString(0))
+        }
+        // Re-running the migration on an already-migrated database is harmless.
+        Migrations.MIGRATION_60_61.migrate(db)
+    }
+
+    @Test
+    fun migrations_registerEveryStepUpToV61() {
+        for (from in 48..60) {
             assertTrue("$from -> ${from + 1}", Migrations.ALL.any { it.startVersion == from && it.endVersion == from + 1 })
         }
     }
